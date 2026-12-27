@@ -112,6 +112,10 @@ public partial class App : Application
     private int _specStartedCount;
     private int _specCompletedCount;
     private SpeculativeResult? _specCache;
+    // Accessed only while holding the ASR gate.
+    private ITranscriptionService? _lostDevice;
+    private AppSettings? _loadedSelection;
+    private string _loadedModelDir = "";
 
     private sealed record SpeculativeResult(
         string RawText,
@@ -340,6 +344,9 @@ public partial class App : Application
                 _vad ??= _createVad(Path.Combine(_dataDir, "models", "silero_vad.onnx"));
                 var old = _asr;
                 _asr = candidate;
+                _lostDevice = null;
+                _loadedSelection = selection;
+                _loadedModelDir = modelDir;
                 candidate = null;
                 old?.Dispose();
                 _specCache = null;
@@ -894,7 +901,8 @@ public partial class App : Application
             await _asrGate.WaitAsync(token).ConfigureAwait(false);
             try
             {
-                if (token.IsCancellationRequested || (!_recording && !release)) return;
+                if (token.IsCancellationRequested || (!_recording && !release) ||
+                    asr != _asr || asr == _lostDevice) return;
                 var prefix = _specCache;
                 var start = prefix is null ? 0 : Math.Max(0, prefix.SnapshotSamples - TailLookbackSamples);
                 var snapshot = _audio.SnapshotCurrentRecording(start);
@@ -931,6 +939,12 @@ public partial class App : Application
                 _specCompletedCount++;
                 _specCache = new SpeculativeResult(rawText, snapshotSamples, forAsr.Length, Stopwatch.GetTimestamp());
                 Log.Info($"Spec: snapshotSamples={snapshotSamples} newAsrSamples={forAsr.Length} asrMs={sw.ElapsedMilliseconds} rawLen={rawText.Length} release={release}");
+            }
+            catch (Exception ex) when (DeviceRecovery.IsDeviceLost(ex))
+            {
+                _lostDevice = asr;
+                _specCache = null;
+                Log.Warn("GPU recovery: speculative decode lost the device. Holding full recording for final decode.");
             }
             finally
             {
@@ -1027,6 +1041,8 @@ public partial class App : Application
         int rawSampleCount = samples.Length;
         int vadOutCount = samples.Length;
         var rawCaptureSamples = samples;
+        bool recovering = false;
+        bool Abandoned() => _cancelledGeneration == generation || Volatile.Read(ref _shutdownCleanupStarted) != 0;
         long asrMs = 0;
         int rawLen = 0, filtLen = 0;
         bool pasteOk = false;
@@ -1043,8 +1059,6 @@ public partial class App : Application
         long specTailAsrMs = 0;
         try
         {
-            var asr = _asr;
-            if (asr is null || !asr.IsReady) throw new InvalidOperationException("Transcription model not loaded.");
             string text;
             string raw;
             _session?.SetPhase(SessionPhase.AsrWait);
@@ -1060,6 +1074,8 @@ public partial class App : Application
                 // Read the completed prefix once after the gate. Full-recording
                 // VAD is needed only when this prefix cannot be reused.
                 var cache = _specCache;
+                var asr = _asr ?? throw new InvalidOperationException("Transcription model not loaded.");
+                if (asr == _lostDevice) cache = null;
                 if (string.IsNullOrWhiteSpace(cache?.RawText)) cache = null;
                 var tailCount = cache is null ? 0 : Math.Max(0, rawCaptureSamples.Length - cache.SnapshotSamples);
                 SileroVadService.Analysis? tail = null;
@@ -1095,7 +1111,53 @@ public partial class App : Application
                     vadOutCount = samples.Length;
                     _session?.SetPhase(SessionPhase.Asr);
                     var asrTimer = Stopwatch.StartNew();
-                    var decoded = await asr.TranscribeAsync(samples, CreateTranscriptionOptions(_settings)).ConfigureAwait(false);
+                    var options = CreateTranscriptionOptions(_settings);
+                    string decoded;
+                    try
+                    {
+                        if (asr == _lostDevice) throw new DeviceRecovery.PendingLoss();
+                        decoded = await asr.TranscribeAsync(samples, options).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (ex is DeviceRecovery.PendingLoss || DeviceRecovery.IsDeviceLost(ex))
+                    {
+                        recovering = true;
+                        _lostDevice = asr;
+                        _specCache = null;
+                        cache = null;
+                        samples = rawCaptureSamples;
+                        decision = SpeculativeCachePolicy.Decision.ColdPass;
+                        var selection = _loadedSelection!;
+                        var modelDir = _loadedModelDir;
+                        decoded = await Task.Run(() => DeviceRecovery.RetryAsync(
+                            samples, options, Abandoned,
+                            () =>
+                            {
+                                var replacement = new ParakeetTranscriptionService(modelDir,
+                                    encoderThreads: Math.Clamp(selection.ParakeetEncoderThreads, 1, Environment.ProcessorCount),
+                                    prioritizeInference: selection.ParakeetPrioritizeInference,
+                                    executionProvider: "GPU", gpuDeviceId: selection.ParakeetGpuDeviceId);
+                                if (!replacement.IsReady || replacement.ExecutionProvider != "GPU")
+                                {
+                                    replacement.Dispose();
+                                    throw new InvalidOperationException("Graphics model unavailable.");
+                                }
+                                _asrWarmup?.Dispose();
+                                _asr = replacement;
+                                _lostDevice = null;
+                                asr.Dispose();
+                                _asrWarmup = CreateWarmup();
+                                return replacement;
+                            },
+                            () =>
+                            {
+                                var cpuDir = ResolveModelDir(_dataDir, selection.ParakeetVariant, "CPU");
+                                return new ParakeetTranscriptionService(
+                                    ParakeetTranscriptionService.HasInt8Models(cpuDir) ? cpuDir : modelDir,
+                                    encoderThreads: Math.Clamp(selection.ParakeetEncoderThreads, 1, Environment.ProcessorCount),
+                                    prioritizeInference: selection.ParakeetPrioritizeInference);
+                            })).ConfigureAwait(false);
+                        recovering = false;
+                    }
                     asrMs = asrTimer.ElapsedMilliseconds;
                     if (decision == SpeculativeCachePolicy.Decision.UsePrefixPlusTail && cache is not null)
                     {
@@ -1139,7 +1201,7 @@ public partial class App : Application
             // trace anywhere. Deliberately NOT copied to the clipboard — the
             // user asked to discard it (unlike the wrong-window path, where the
             // transcript is preserved because they never asked to lose it).
-            if (_cancelledGeneration == generation)
+            if (Abandoned())
             {
                 Log.Info("Cancelled during transcription; discarding transcript.");
                 outcome = "cancelled";
@@ -1231,6 +1293,28 @@ public partial class App : Application
             else
             {
                 outcome = "emptyTranscript";
+            }
+        }
+        catch (Exception) when (recovering && Abandoned())
+        {
+            outcome = "cancelled";
+            Log.Info("GPU recovery: recording cancelled or application closing.");
+        }
+        catch (Exception ex) when (recovering)
+        {
+            outcome = "asrFailed";
+            Log.Error($"GPU recovery: CPU transcription failed: {ex.Message}");
+            var path = Path.Combine(_dataDir, "recovered-audio", $"{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.wav");
+            try
+            {
+                WavIo.WriteMonoFloat16k(path, rawCaptureSamples);
+                Log.Warn($"GPU recovery: saved recording to {path}");
+                _tray?.Notify("Handy.NET", $"Couldn't transcribe this recording. Your audio is saved at {path}");
+            }
+            catch (Exception saveError)
+            {
+                Log.Error($"GPU recovery: saving recording failed: {saveError.Message}");
+                _tray?.Notify("Handy.NET", "Couldn't transcribe or save this recording. Check available disk space.");
             }
         }
         catch (Exception ex)
