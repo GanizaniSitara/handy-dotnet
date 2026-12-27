@@ -115,6 +115,7 @@ try
     await RetypeChecks.Run();
     await CaptureAdmissionChecks.Run();
     await WarmupChecks.Run();
+    await DeviceRecoveryChecks.Run();
     await PerformanceChecks.Run();
     Console.WriteLine("Recovery shortcut migration and hook checks passed.");
 }

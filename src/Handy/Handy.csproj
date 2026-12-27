@@ -18,6 +18,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Handy.Recovery.Tests" />
     <PackageReference Include="NAudio" Version="2.2.1" />
     <!-- The DirectML build is the CPU build plus Windows' own GPU layer: any
          DirectX 12 adapter, nothing extra to install. On a machine without one
