@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 
@@ -6,7 +7,12 @@ namespace Handy.Services;
 
 internal static class DeviceRecovery
 {
-    internal sealed class PendingLoss : Exception { }
+    internal static string SaveRecording(string dataDir, float[] samples)
+    {
+        var path = Path.Combine(dataDir, "recovered-audio", $"{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.wav");
+        WavIo.WriteMonoFloat16k(path, samples);
+        return path;
+    }
 
     internal static bool IsDeviceLost(Exception error)
     {

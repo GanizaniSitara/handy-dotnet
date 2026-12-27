@@ -116,6 +116,7 @@ static class PerformanceChecks
         Set("_recording", true);
         Set("_settings", new AppSettings { BackgroundRecognitionEnabled = true, VadEnabled = false });
         var asr = new PhraseAsr();
+        Set("_asr", asr);
         var worker = typeof(Handy.App).GetMethod("RunSpeculativePass", flags)!;
         async Task Pass() => await (Task)worker.Invoke(app, new object[] { asr, CancellationToken.None, false })!;
         await Pass();
@@ -130,9 +131,16 @@ static class PerformanceChecks
         Set("_lastSpecSpeechTicks", 1L);
         using var cts = new CancellationTokenSource();
         Set("_specCts", cts);
-        Set("_asr", asr);
         typeof(Handy.App).GetMethod("OnAudioLevelsForSpeculative", flags)!.Invoke(app, new object[] { new float[5] });
         Check((int)typeof(Handy.App).GetField("_specInFlight", flags)!.GetValue(app)! == 0, "same pause does not dispatch again");
+        asr.DeviceLost = true;
+        pcm.Write(new byte[3 * 16000 * 2]);
+        await Pass();
+        Check(typeof(Handy.App).GetField("_specCache", flags)!.GetValue(app) == null, "discard partial transcript after device loss");
+        Check(ReferenceEquals(typeof(Handy.App).GetField("_lostDevice", flags)!.GetValue(app), asr), "mark failed device before final pass");
+        pcm.Write(new byte[3 * 16000 * 2]);
+        await Pass();
+        Check(asr.Lengths.Count == 3, "do not repeatedly probe a lost device");
     }
 
     private static void PriorityRestored()
@@ -414,10 +422,12 @@ static class PerformanceChecks
     private sealed class PhraseAsr : ITranscriptionService
     {
         public readonly System.Collections.Generic.List<int> Lengths = new();
+        public bool DeviceLost;
         public bool IsReady => true;
         public Task<string> TranscribeAsync(float[] samples, TranscriptionOptions? options = null)
         {
             Lengths.Add(samples.Length);
+            if (DeviceLost) throw new Exception("DirectML: 887A0005 The GPU device instance has been suspended.");
             return Task.FromResult(Lengths.Count == 1 ? "one two" : "two three");
         }
         public void Dispose() { }

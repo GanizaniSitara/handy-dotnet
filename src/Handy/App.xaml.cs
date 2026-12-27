@@ -962,6 +962,42 @@ public partial class App : Application
         }
     }
 
+    // The final pass already owns the gate. QueueModelLoad would wait on it again.
+    private Task<string> RecoverRecordingUnderGate(ITranscriptionService asr, float[] samples,
+        TranscriptionOptions options, Func<bool> abandoned)
+    {
+        var selection = _loadedSelection!;
+        var modelDir = _loadedModelDir;
+        return DeviceRecovery.RetryAsync(
+            samples, options, abandoned,
+            () =>
+            {
+                var replacement = new ParakeetTranscriptionService(modelDir,
+                    encoderThreads: Math.Clamp(selection.ParakeetEncoderThreads, 1, Environment.ProcessorCount),
+                    prioritizeInference: selection.ParakeetPrioritizeInference,
+                    executionProvider: "GPU", gpuDeviceId: selection.ParakeetGpuDeviceId);
+                if (!replacement.IsReady || replacement.ExecutionProvider != "GPU")
+                {
+                    replacement.Dispose();
+                    throw new InvalidOperationException("Graphics model unavailable.");
+                }
+                _asrWarmup?.Dispose();
+                _asr = replacement;
+                _lostDevice = null;
+                asr.Dispose();
+                _asrWarmup = CreateWarmup();
+                return replacement;
+            },
+            () =>
+            {
+                var cpuDir = ResolveModelDir(_dataDir, selection.ParakeetVariant, "CPU");
+                return new ParakeetTranscriptionService(
+                    ParakeetTranscriptionService.HasInt8Models(cpuDir) ? cpuDir : modelDir,
+                    encoderThreads: Math.Clamp(selection.ParakeetEncoderThreads, 1, Environment.ProcessorCount),
+                    prioritizeInference: selection.ParakeetPrioritizeInference);
+            });
+    }
+
     private async void StopAndTranscribe()
     {
         _recording = false;
@@ -1112,50 +1148,27 @@ public partial class App : Application
                     _session?.SetPhase(SessionPhase.Asr);
                     var asrTimer = Stopwatch.StartNew();
                     var options = CreateTranscriptionOptions(_settings);
-                    string decoded;
-                    try
+                    string decoded = string.Empty;
+                    if (asr != _lostDevice)
                     {
-                        if (asr == _lostDevice) throw new DeviceRecovery.PendingLoss();
-                        decoded = await asr.TranscribeAsync(samples, options).ConfigureAwait(false);
+                        try
+                        {
+                            decoded = await asr.TranscribeAsync(samples, options).ConfigureAwait(false);
+                        }
+                        catch (Exception ex) when (DeviceRecovery.IsDeviceLost(ex))
+                        {
+                            Log.Warn($"GPU recovery: final decode lost the device: {ex.Message}");
+                            _lostDevice = asr;
+                        }
                     }
-                    catch (Exception ex) when (ex is DeviceRecovery.PendingLoss || DeviceRecovery.IsDeviceLost(ex))
+                    if (asr == _lostDevice)
                     {
                         recovering = true;
-                        _lostDevice = asr;
                         _specCache = null;
                         cache = null;
                         samples = rawCaptureSamples;
                         decision = SpeculativeCachePolicy.Decision.ColdPass;
-                        var selection = _loadedSelection!;
-                        var modelDir = _loadedModelDir;
-                        decoded = await Task.Run(() => DeviceRecovery.RetryAsync(
-                            samples, options, Abandoned,
-                            () =>
-                            {
-                                var replacement = new ParakeetTranscriptionService(modelDir,
-                                    encoderThreads: Math.Clamp(selection.ParakeetEncoderThreads, 1, Environment.ProcessorCount),
-                                    prioritizeInference: selection.ParakeetPrioritizeInference,
-                                    executionProvider: "GPU", gpuDeviceId: selection.ParakeetGpuDeviceId);
-                                if (!replacement.IsReady || replacement.ExecutionProvider != "GPU")
-                                {
-                                    replacement.Dispose();
-                                    throw new InvalidOperationException("Graphics model unavailable.");
-                                }
-                                _asrWarmup?.Dispose();
-                                _asr = replacement;
-                                _lostDevice = null;
-                                asr.Dispose();
-                                _asrWarmup = CreateWarmup();
-                                return replacement;
-                            },
-                            () =>
-                            {
-                                var cpuDir = ResolveModelDir(_dataDir, selection.ParakeetVariant, "CPU");
-                                return new ParakeetTranscriptionService(
-                                    ParakeetTranscriptionService.HasInt8Models(cpuDir) ? cpuDir : modelDir,
-                                    encoderThreads: Math.Clamp(selection.ParakeetEncoderThreads, 1, Environment.ProcessorCount),
-                                    prioritizeInference: selection.ParakeetPrioritizeInference);
-                            })).ConfigureAwait(false);
+                        decoded = await Task.Run(() => RecoverRecordingUnderGate(asr, rawCaptureSamples, options, Abandoned)).ConfigureAwait(false);
                         recovering = false;
                     }
                     asrMs = asrTimer.ElapsedMilliseconds;
@@ -1304,10 +1317,9 @@ public partial class App : Application
         {
             outcome = "asrFailed";
             Log.Error($"GPU recovery: CPU transcription failed: {ex.Message}");
-            var path = Path.Combine(_dataDir, "recovered-audio", $"{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.wav");
             try
             {
-                WavIo.WriteMonoFloat16k(path, rawCaptureSamples);
+                var path = DeviceRecovery.SaveRecording(_dataDir, rawCaptureSamples);
                 Log.Warn($"GPU recovery: saved recording to {path}");
                 _tray?.Notify("Handy.NET", $"Couldn't transcribe this recording. Your audio is saved at {path}");
             }
