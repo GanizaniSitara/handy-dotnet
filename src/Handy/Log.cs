@@ -68,7 +68,7 @@ internal static class Log
         // or died. Historically this was Normal, so a Quiet file setting threw
         // away the startup banner and left crashes indistinguishable from clean
         // exits. It must never be filterable again.
-        if (msg.StartsWith("Session:"))
+        if (msg.StartsWith("Session:") || msg.StartsWith("GPU recovery:"))
             return LogVerbosity.Always;
         if (msg.StartsWith("Raw:")        || msg.StartsWith("Filter:")    || msg.StartsWith("Transcript:"))
             return LogVerbosity.Quiet;
