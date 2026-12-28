@@ -8,5 +8,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Handy/Handy.csproj" />
+    <None Include="../../src/Handy/App.xaml" Link="App.resources.xaml" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

@@ -91,7 +91,7 @@ public partial class RecordingOverlay : Window
             SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
 
-    private static readonly Brush IdleBackground    = new SolidColorBrush(Color.FromArgb(0xCC, 0, 0, 0));
+    private static readonly Brush IdleBackground    = new SolidColorBrush(Color.FromArgb(0xCC, 0x11, 0x11, 0x11));
     private static readonly Brush SuccessBackground = new SolidColorBrush(Color.FromArgb(0xCC, 0x14, 0x53, 0x2D));
     private static readonly Brush FailureBackground = new SolidColorBrush(Color.FromArgb(0xCC, 0x7F, 0x1D, 0x1D));
 

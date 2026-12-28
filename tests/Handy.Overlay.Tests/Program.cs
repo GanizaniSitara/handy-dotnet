@@ -1,6 +1,8 @@
 using System;
 using System.IO;
 using System.Reflection;
+using System.Xml.Linq;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
@@ -22,6 +24,12 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        // Load the real implicit text styles without starting Handy's microphone or keyboard hook.
+        var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        var appXaml = XElement.Load(Path.Combine(AppContext.BaseDirectory, "App.resources.xaml"));
+        var dictionary = appXaml.Descendants(appXaml.Name.Namespace + "ResourceDictionary").First();
+        dictionary.SetAttributeValue(XNamespace.Xmlns + "x", "http://schemas.microsoft.com/winfx/2006/xaml");
+        app.Resources = (ResourceDictionary)System.Windows.Markup.XamlReader.Parse(dictionary.ToString());
         foreach (bool prepare in new[] { false, true })
         {
             var overlay = new RecordingOverlay { ShowActivated = false };
@@ -33,6 +41,8 @@ internal static class Program
 
                 void Check(string state)
                 {
+                    if (state.EndsWith("listening"))
+                        overlay.SetLevels(new float[] { 3f/16, 13f/16, 8f/16, 6f/16, 4f/16 });
                     overlay.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
                     var shell = (Border)overlay.Content;
                     var desired = shell.Child.DesiredSize;
@@ -51,8 +61,8 @@ internal static class Program
 
                     if (args.Length == 1 && !prepare && state != "flash")
                     {
-                        var bitmap = new RenderTargetBitmap((int)Math.Ceiling(shell.ActualWidth * 4),
-                            (int)Math.Ceiling(shell.ActualHeight * 4), 384, 384, PixelFormats.Pbgra32);
+                        var bitmap = new RenderTargetBitmap((int)Math.Ceiling(shell.ActualWidth),
+                            (int)Math.Ceiling(shell.ActualHeight), 96, 96, PixelFormats.Pbgra32);
                         bitmap.Render(shell);
                         var encoder = new PngBitmapEncoder();
                         encoder.Frames.Add(BitmapFrame.Create(bitmap));
