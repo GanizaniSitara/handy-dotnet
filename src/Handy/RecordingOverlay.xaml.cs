@@ -37,6 +37,10 @@ public partial class RecordingOverlay : Window
     public RecordingOverlay()
     {
         InitializeComponent();
+        SizeChanged += (_, _) =>
+        {
+            if (IsVisible && _position != null) ApplyPosition(_position);
+        };
         SourceInitialized += (_, _) =>
         {
             var hwnd = new WindowInteropHelper(this).Handle;
@@ -50,8 +54,19 @@ public partial class RecordingOverlay : Window
         _topmostTimer.Tick += (_, _) => ReassertTopmost();
         IsVisibleChanged += (_, _) =>
         {
-            if (IsVisible) _topmostTimer.Start();
-            else _topmostTimer.Stop();
+            if (IsVisible)
+            {
+                // The newly shown HWND can still have the system minimum
+                // size. Ask WPF to size it to the current content again.
+                SizeToContent = SizeToContent.Manual;
+                SizeToContent = SizeToContent.WidthAndHeight;
+                _topmostTimer.Start();
+            }
+            else
+            {
+                _position = null;
+                _topmostTimer.Stop();
+            }
         };
     }
 
@@ -175,6 +190,7 @@ public partial class RecordingOverlay : Window
     // DPI-scaled setups where work_area returns surprising values.
     private const double OverlayTopOffsetPx    = 4;
     private const double OverlayBottomOffsetPx = 40;
+    private string? _position;
 
     /// <summary>
     /// Position the overlay on the monitor the user is looking at (cursor
@@ -188,6 +204,7 @@ public partial class RecordingOverlay : Window
             return;
         }
 
+        _position = position;
         var mon = GetActiveMonitorRect();
 
         // Convert pixel rect to WPF DIPs for this window's DPI.
