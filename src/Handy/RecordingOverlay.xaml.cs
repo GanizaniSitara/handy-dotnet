@@ -37,6 +37,10 @@ public partial class RecordingOverlay : Window
     public RecordingOverlay()
     {
         InitializeComponent();
+        SizeChanged += (_, _) =>
+        {
+            if (IsVisible && _position != null) ApplyPosition(_position);
+        };
         SourceInitialized += (_, _) =>
         {
             var hwnd = new WindowInteropHelper(this).Handle;
@@ -58,7 +62,11 @@ public partial class RecordingOverlay : Window
                 SizeToContent = SizeToContent.WidthAndHeight;
                 _topmostTimer.Start();
             }
-            else _topmostTimer.Stop();
+            else
+            {
+                _position = null;
+                _topmostTimer.Stop();
+            }
         };
     }
 
@@ -182,6 +190,7 @@ public partial class RecordingOverlay : Window
     // DPI-scaled setups where work_area returns surprising values.
     private const double OverlayTopOffsetPx    = 4;
     private const double OverlayBottomOffsetPx = 40;
+    private string? _position;
 
     /// <summary>
     /// Position the overlay on the monitor the user is looking at (cursor
@@ -195,6 +204,7 @@ public partial class RecordingOverlay : Window
             return;
         }
 
+        _position = position;
         var mon = GetActiveMonitorRect();
 
         // Convert pixel rect to WPF DIPs for this window's DPI.

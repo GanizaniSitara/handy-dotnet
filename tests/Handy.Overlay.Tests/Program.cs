@@ -34,7 +34,6 @@ internal static class Program
                 void Check(string state)
                 {
                     overlay.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
-                    overlay.ApplyPosition("Bottom");
                     var shell = (Border)overlay.Content;
                     var desired = shell.Child.DesiredSize;
                     var dpi = VisualTreeHelper.GetDpi(overlay);
@@ -64,12 +63,14 @@ internal static class Program
 
                 overlay.SetState(RecordingOverlay.State.Recording);
                 overlay.Show();
+                overlay.ApplyPosition("Bottom");
                 Check("first-listening");
                 overlay.SetState(RecordingOverlay.State.Transcribing);
                 Check("transcribing");
                 overlay.Hide();
                 overlay.SetState(RecordingOverlay.State.Recording);
                 overlay.Show();
+                overlay.ApplyPosition("Bottom");
                 Check("later-listening");
                 overlay.Flash("Saved", true, TimeSpan.FromSeconds(2));
                 Check("flash");
