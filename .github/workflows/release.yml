@@ -16,6 +16,7 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 30
 
     steps:
       - uses: actions/checkout@v4
@@ -32,10 +33,20 @@ jobs:
           "version=$version" >> $env:GITHUB_OUTPUT
           "name=Handy-$version-win-x64" >> $env:GITHUB_OUTPUT
 
-      # Handy.Tests is a plain console runner, not a VSTest project: assertions
-      # throw, so a non-zero exit code is the pass/fail signal. Hence run, not test.
-      - name: Test
+      # These are plain console runners, not VSTest projects: assertions throw,
+      # so a non-zero exit code is the pass/fail signal. Run each separately so
+      # one failing suite stops the release and identifies itself in the log.
+      - name: Test Handy.Tests
         run: dotnet run --project tests\Handy.Tests\Handy.Tests.csproj -c Release
+
+      - name: Test Handy.Diagnostics.Tests
+        run: dotnet run --project tests\Handy.Diagnostics.Tests\Handy.Diagnostics.Tests.csproj -c Release
+
+      - name: Test Handy.Recovery.Tests
+        run: dotnet run --project tests\Handy.Recovery.Tests\Handy.Recovery.Tests.csproj -c Release
+
+      - name: Test Handy.Overlay.Tests
+        run: dotnet run --project tests\Handy.Overlay.Tests\Handy.Overlay.Tests.csproj -c Release
 
       # Self-contained single-FOLDER, deliberately not single-file: Whisper.net
       # ships native whisper.cpp DLLs that don't survive single-file extraction.

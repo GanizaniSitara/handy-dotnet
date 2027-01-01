@@ -1,0 +1,30 @@
+name: Tests
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        project:
+          - Handy.Tests
+          - Handy.Diagnostics.Tests
+          - Handy.Recovery.Tests
+          - Handy.Overlay.Tests
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Test ${{ matrix.project }}
+        run: dotnet run --project tests\${{ matrix.project }}\${{ matrix.project }}.csproj -c Release
